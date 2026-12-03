@@ -26,18 +26,31 @@ async function snapshot(){
   const url=new URL('https://api.pluggy.ai'+path);for(const [k,v] of Object.entries(params))url.searchParams.set(k,v);
   const headers={Accept:'application/json'};if(key)headers['X-API-KEY']=key;if(body)headers['Content-Type']='application/json';
   const res=await fetch(url,{method:body?'POST':'GET',headers,body:body?JSON.stringify(body):undefined,redirect:'error',signal:AbortSignal.timeout(Math.max(1,Math.min(12000,deadline-Date.now())))});
-  if(!res.ok)throw err('Pluggy retornou HTTP '+res.status+'. Confira autorização e configuração.');
+  if(!res.ok)throw err('Pluggy retornou HTTP '+res.status+' em '+(path.startsWith('/items/')?'item':path.split('?')[0])+'. Confira autorização e configuração.');
   return await res.json();
  }
  const auth=await req('/auth',{},null,{clientId:env.PLUGGY_CLIENT_ID,clientSecret:env.PLUGGY_CLIENT_SECRET});const key=auth.apiKey;if(!key)throw err('Pluggy não autorizou a aplicação.');
  const item=await req('/items/'+encodeURIComponent(env.PLUGGY_ITEM_ID),{},key);
  if(item.consentExpiresAt&&Date.parse(item.consentExpiresAt)<=Date.now())throw err('Consentimento expirado. Renove no Meu Pluggy.',409);
  async function pages(path,params){let rows=[];for(let page=1;page<=40;page++){let result=await req(path,{...params,page,pageSize:500},key);if(!Array.isArray(result.results))throw err('Resposta inesperada do Pluggy.');rows.push(...result.results);if(rows.length>20000)throw err('Consulta muito grande.');let last=Number(result.totalPages??1);if(!Number.isFinite(last)||last<0)throw err('Paginação inválida.');if(page>=last)return rows;}throw err('Limite de páginas atingido.')}
+ async function cursorPages(path,params){
+  let rows=[], query='?'+new URLSearchParams(params).toString(), seenQueries=new Set();
+  for(let page=1;page<=40;page++){
+   if(seenQueries.has(query))throw err('Cursor repetido na API Pluggy.');
+   seenQueries.add(query);
+   const result=await req(path+query,{},key);
+   if(!Array.isArray(result.results)||!(result.next===null||typeof result.next==='string'))throw err('Resposta paginada inesperada do Pluggy.');
+   rows.push(...result.results);if(rows.length>20000)throw err('Consulta muito grande.');
+   if(result.next===null)return rows;
+   if(!result.next.startsWith('?')||result.next.includes('#'))throw err('Cursor inválido na API Pluggy.');
+   query=result.next;
+  }throw err('Limite de páginas atingido.');
+ }
  const now=new Date();const today=now.toLocaleDateString('sv-SE',{timeZone:'America/Sao_Paulo'});const from=today.startsWith('2027-')?'2027-01-01':today.slice(0,7)+'-01';
  const accounts=[],transactions=[],investments=[],seen=new Set();let investmentStatus='ok';
  for(const a of await pages('/accounts',{itemId:env.PLUGGY_ITEM_ID})){
   if(!['BANK','CREDIT'].includes(a.type)||!a.id)continue;const id=text(a.id,180),currency=text(a.currencyCode||'BRL',10);accounts.push({id,name:text(a.name||'Conta'),type:a.type,balance:number(a.balance),currency});
-  for(const t of await pages('/transactions',{accountId:a.id,from,to:today})){
+  for(const t of await cursorPages('/v2/transactions',{accountId:a.id,dateFrom:from,dateTo:today})){
    if(!['CREDIT','DEBIT'].includes(t.type)||t.status==='PENDING'||!t.id)continue;
    const tid=text(id+':'+t.id,220),d=date(t.date),amount=number(t.amountInAccountCurrency??t.amount);if(seen.has(tid)||!d||d<from||d>today||amount===null)continue;seen.add(tid);
    transactions.push({id:tid,accountId:id,description:text(t.description||'Movimentação'),date:d,type:t.type,amount:Math.abs(amount),currency:t.amountInAccountCurrency!=null?currency:text(t.currencyCode||currency,10)});
@@ -45,7 +58,7 @@ async function snapshot(){
   }
  }
  if(!accounts.length||accounts.length>100)throw err('Nenhuma conta disponível ou quantidade excedida. Confira o item MeuPluggy.');
- try{for(const i of await pages('/investments',{itemId:env.PLUGGY_ITEM_ID})){if(investments.length>=200)throw err('Muitos investimentos.');investments.push({name:text(i.name||'Investimento'),balance:number(i.balance),currency:text(i.currencyCode||'BRL',10)})}}catch{investmentStatus='unavailable';investments.length=0}
+ try{for(const i of await cursorPages('/v2/investments',{itemId:env.PLUGGY_ITEM_ID})){if(investments.length>=200)throw err('Muitos investimentos.');investments.push({name:text(i.name||'Investimento'),balance:number(i.balance),currency:text(i.currencyCode||'BRL',10)})}}catch{investmentStatus='unavailable';investments.length=0}
  return {schema:'grandline-bank-v1',source:'pluggy',importedAt:now.toISOString(),bankUpdatedAt:item.lastUpdatedAt||item.lastUpdated||null,accounts,transactions,investments,investmentStatus};
 }
 let busy=false,lastStart=0;
