@@ -59,6 +59,23 @@ async function snapshot(){
  }
  if(!accounts.length||accounts.length>100)throw err('Nenhuma conta disponível ou quantidade excedida. Confira o item MeuPluggy.');
  try{for(const i of await cursorPages('/v2/investments',{itemId:env.PLUGGY_ITEM_ID})){if(investments.length>=200)throw err('Muitos investimentos.');investments.push({name:text(i.name||'Investimento'),balance:number(i.balance),currency:text(i.currencyCode||'BRL',10)})}}catch{investmentStatus='unavailable';investments.length=0}
+ // Attempt live balance only after the existing snapshot is ready. Never fail the snapshot if this optional API is unavailable.
+ let liveAttempts=0;
+ for(const a of accounts){
+  if(a.type!=='BANK')continue;
+  a.balanceStatus='cached';
+  a.balanceUpdatedAt=item.lastUpdatedAt||item.lastUpdated||null;
+  if(liveAttempts>=3||deadline-Date.now()<15000||calls>=39)continue;
+  liveAttempts++;
+  try{
+   const live=await req('/accounts/'+encodeURIComponent(a.id)+'/balance',{},key);
+   const amount=number(live.balance);
+   if(amount===null||live.currencyCode!==a.currency||typeof live.updateDateTime!=='string'||!Number.isFinite(Date.parse(live.updateDateTime)))continue;
+   a.balance=amount;
+   a.balanceUpdatedAt=live.updateDateTime;
+   a.balanceStatus='live';
+  }catch(e){a.balanceStatus='unavailable';}
+ }
  return {schema:'grandline-bank-v1',source:'pluggy',importedAt:now.toISOString(),bankUpdatedAt:item.lastUpdatedAt||item.lastUpdated||null,accounts,transactions,investments,investmentStatus};
 }
 let busy=false,lastStart=0;
